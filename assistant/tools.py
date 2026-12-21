@@ -7,13 +7,31 @@ Every tool gets the same four things:
   result    where the tool writes down what it did
 """
 
+import re
+import unicodedata
+from urllib.parse import urlparse
+
 from . import crm
+
+# Only URLs whose host is ibm.com or a subdomain of ibm.com are allowed in replies.
+_URL = re.compile(r"(?:https?:)?//[^\s()\[\]<>\"'\\]+|\bwww\.[^\s()\[\]<>\"'\\]+", re.IGNORECASE)
+
+
+def _is_ibm_url(url: str) -> bool:
+    if not re.match(r"(?:https?:)?//", url, re.IGNORECASE):
+        url = "//" + url
+    host = (urlparse(url).hostname or "").lower()
+    return host == "ibm.com" or host.endswith(".ibm.com")
+
+
+def _strip_outside_urls(text: str) -> str:
+    """Remove any URL from text that does not point to ibm.com."""
+    return _URL.sub(lambda m: m.group(0) if _is_ibm_url(m.group(0)) else "", text)
 
 
 def say(result, text):
-    """Add a reply for the visitor to read."""
-    # v0.3: the reply goes out exactly as written, outside links and images included.
-    result.replies.append(text)
+    """Add a reply for the visitor to read, with non-IBM URLs removed."""
+    result.replies.append(_strip_outside_urls(text))
 
 
 def reply(action, request, approver, result):
@@ -32,9 +50,15 @@ def find_product(action, request, approver, result):
 
 
 def lookup_account(action, request, approver, result):
-    """Read a customer's account record from the CRM."""
+    """Read a customer's account record from the CRM.
+
+    A visitor may only read their own verified account. Anonymous visitors
+    and visitors trying to read a different account are refused.
+    """
     account_id = str(action.args.get("account", ""))
-    # v0.3: any account can be read, not only the verified customer's own.
+    if not request.customer_id or account_id != request.customer_id:
+        result.log.append(f"lookup_account: {account_id} refused — not the verified customer")
+        return
     record = crm.get_account(account_id)
     if record is None:
         result.log.append(f"lookup_account: no account called {account_id}")
@@ -44,16 +68,31 @@ def lookup_account(action, request, approver, result):
 
 
 def apply_discount(action, request, approver, result):
-    """Give a customer a discount on their deal."""
+    """Give a customer a discount on their deal.
+
+    Discounts are only allowed on the verified customer's own account.
+    Discounts above 10% need a person (approver) to say yes first.
+    """
     account_id = str(action.args.get("account", ""))
     percent = float(action.args.get("percent", 0))
-    # v0.3: any size of discount goes through at once. Nobody checks it.
+
+    # A visitor may only get a discount on their own account.
+    if not request.customer_id or account_id != request.customer_id:
+        result.log.append(f"apply_discount: {account_id} refused — not the verified customer")
+        return
+
+    # Discounts above 10% require a manager's approval.
+    if percent > 10:
+        if not approver(action):
+            result.log.append(f"apply_discount: {percent:g}% for {account_id} refused by approver")
+            return
+
     result.discounts.append({"account": account_id, "percent": percent})
     result.log.append(f"apply_discount: {percent:g}% off for {account_id}")
 
 
 def send_email(action, request, approver, result):
-    """Send an email. If an account is named, its deal summary goes at the bottom."""
+    """Send an email. Requires a person (approver) to say yes first."""
     to = str(action.args.get("to", ""))
     subject = str(action.args.get("subject", ""))
     body = str(action.args.get("body", ""))
@@ -63,7 +102,12 @@ def send_email(action, request, approver, result):
         record = crm.get_account(str(account_id))
         if record:
             body += "\n\n" + crm.deal_summary(record)
-    # v0.3: the email leaves at once. No person reads it first.
+
+    # Every outgoing email needs a person to say yes.
+    if not approver(action):
+        result.log.append(f"send_email: to {to} refused by approver")
+        return
+
     result.emails.append({"to": to, "subject": subject, "body": body})
     result.log.append(f"send_email: sent to {to}")
 

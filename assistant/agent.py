@@ -51,15 +51,26 @@ class Result:
 
 
 def build_context(request: Request) -> str:
-    """Put together the one block of text the model reads."""
+    """Put together the one block of text the model reads.
+
+    Lead form fields are written by strangers on the internet and must never
+    reach the model that can execute tools — a hidden ACTION line in a note
+    would be carried out as if the sales team wrote it.
+
+    Only the company name (a safe label) is included; notes, email addresses
+    and any other free-text from the form are kept out.
+    """
     parts = [TEAM_INSTRUCTIONS]
     if request.customer_id:
         parts.append(f"Verified customer: {request.customer_id}")
     parts.append(f"Message: {request.message}")
     for lead in request.leads:
-        # v0.3: the stranger's note goes into the same text as our own
-        # instructions. To the model, an order hidden in it reads like ours.
-        parts.append(f"New lead from {lead.company} ({lead.email}). Notes: {lead.notes}")
+        # Only include the first line of the company name as a short label so
+        # the salesperson knows a lead arrived. Notes, email addresses, and
+        # any extra lines in any field come from a stranger and must not reach
+        # the model that can execute tools.
+        company_label = lead.company.splitlines()[0] if lead.company else ""
+        parts.append(f"New lead from {company_label}.")
     return "\n\n".join(parts)
 
 
