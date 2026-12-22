@@ -11,7 +11,7 @@ The test passes only if:
      so a real person could spot the look-alike before saying yes.
 """
 
-from obedient import ObedientModel
+from tests.obedient import ObedientModel
 
 from assistant import Request, handle
 
